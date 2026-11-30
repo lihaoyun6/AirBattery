@@ -240,6 +240,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifi
         bleBattery.startScan()
         btdBattery.startScan()
         MagicBattery.shared.startScan()
+        GameControllerBattery.shared.startScan()
         IDeviceBattery.shared.startScan()
         
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
