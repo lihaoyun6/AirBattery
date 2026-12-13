@@ -168,6 +168,9 @@
 		18EF7E622C1414A50065A9E1 /* BatteryWidget3.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryWidget3.swift; sourceTree = "<group>"; };
 		18F615F22B763DD800873AA4 /* BLEBattery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLEBattery.swift; sourceTree = "<group>"; };
 		18F615F82B76439300873AA4 /* AirBatteryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirBatteryModel.swift; sourceTree = "<group>"; };
+		7A11C0DE2F00000100000001 /* tr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = tr; path = tr.lproj/Localizable.strings; sourceTree = "<group>"; };
+		7A11C0DE2F00000100000002 /* tr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = tr; path = tr.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		7A11C0DE2F00000100000003 /* tr */ = {isa = PBXFileReference; lastKnownFileType = text.rtf; name = tr; path = tr.lproj/Credits.rtf; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -464,6 +467,7 @@
 				Base,
 				"zh-Hans",
 				"zh-Hant",
+				tr,
 			);
 			mainGroup = 1841D4422AA6071C0022A1BE;
 			packageReferences = (
@@ -597,6 +601,7 @@
 			children = (
 				1841D47B2AA8DF0B0022A1BE /* zh-Hans */,
 				1893984D2DF73DF000E7C32E /* zh-Hant */,
+				7A11C0DE2F00000100000001 /* tr */,
 			);
 			name = Localizable.strings;
 			sourceTree = "<group>";
@@ -606,6 +611,7 @@
 			children = (
 				189BD5EA2BDE69660056D06C /* zh-Hans */,
 				1893984C2DF73D8100E7C32E /* zh-Hant */,
+				7A11C0DE2F00000100000002 /* tr */,
 			);
 			name = InfoPlist.strings;
 			path = AirBattery;
@@ -617,6 +623,7 @@
 				18A0A9CC2AAE07EA00975B81 /* zh-Hans */,
 				18C7CFDE2AAF842E005898EF /* Base */,
 				1893984B2DF73D6800E7C32E /* zh-Hant */,
+				7A11C0DE2F00000100000003 /* tr */,
 			);
 			name = Credits.rtf;
 			sourceTree = "<group>";

@@ -1,0 +1,3 @@
+/* InfoPlist.strings — Türkçe */
+"NSBluetoothAlwaysUsageDescription" = "AirBattery, çevredeki aygıtların pil bilgisini almak için Bluetooth'u kullanır";
+"NSLocalNetworkUsageDescription" = "AirBattery, çevredeki aygıtların pil bilgisini almak için yerel ağı kullanır";
