@@ -56,12 +56,31 @@ struct Device: Hashable, Codable {
 class AirBatteryModel {
     static var lock = false
     static var Devices: [Device] = []
+    static var managedTWSNames: Set<String> = []
+    static let managedTWSLock = NSLock()
     static let machineType = ud.string(forKey: "machineType") ?? "Mac"
     static let key = "com.lihaoyun6.AirBattery.widget"
+
+    static func registerManagedTWS(_ name: String) {
+        managedTWSLock.lock()
+        managedTWSNames.insert(name)
+        managedTWSLock.unlock()
+        hideDevice(name)
+    }
+
+    static func isManagedTWS(_ name: String) -> Bool {
+        managedTWSLock.lock()
+        let contains = managedTWSNames.contains(name)
+        managedTWSLock.unlock()
+        return contains
+    }
     
     static func updateDevice(_ device: Device) {
         //let blockedItems = (ud.object(forKey: "blockedDevices") as? [String]) ?? [String]()
         //if blockedItems.contains(device.deviceName) { return }
+        if isManagedTWS(device.deviceName) && !["ap_case", "ap_pod_left", "ap_pod_right", "ap_pod_all"].contains(device.deviceType) {
+            return
+        }
         if lock { return }
         lock = true
         //self.Devices.removeAll(where: {blockedItems.contains($0.deviceName)})

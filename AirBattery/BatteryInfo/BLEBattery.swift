@@ -84,6 +84,8 @@
 import SwiftUI
 import Foundation
 import CoreBluetooth
+import IOBluetooth
+import WidgetKit
 
 class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @AppStorage("ideviceOverBLE") var ideviceOverBLE = false
@@ -100,6 +102,24 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     var bleDevicesVendor: [String:String] = [:]
     var bleDevicesModel: [String:String] = [:]
     var scanTimer: Timer?
+
+    // Edifier / HuaZai (BES) proprietary BLE GATT control protocol
+    private let edifierAdvServiceUUID = CBUUID(string: "F500")
+    private let edifierServiceUUID = CBUUID(string: "4809F501-1A48-11E9-AB14-D663BD873D93")
+    private let edifierNotifyUUID = CBUUID(string: "48090001-1A48-11E9-AB14-D663BD873D93")
+    private let edifierWriteUUID = CBUUID(string: "48090002-1A48-11E9-AB14-D663BD873D93")
+    private let edifierQueryTwsState = Data([0xAA, 0xEC, 0xF2, 0x00, 0x00, 0x88])
+    private let edifierCaseCacheKey = "edifierCachedCaseLevels"
+    private let edifierUUIDCacheKey = "edifierKnownPeripheralUUIDs"
+    private struct EdifierMeta {
+        let mac: String
+        let name: String
+    }
+    private var edifierMetaByPeripheral: [UUID: EdifierMeta] = [:]
+    private var edifierWriteChars: [UUID: CBCharacteristic] = [:]
+    private var edifierLastQuery: [UUID: Double] = [:]
+    private var edifierCachedCaseLevels: [String: Int] = (ud.dictionary(forKey: "edifierCachedCaseLevels") as? [String: Int]) ?? [:]
+    private var edifierKnownUUIDs: [String: String] = (ud.dictionary(forKey: "edifierKnownPeripheralUUIDs") as? [String: String]) ?? [:]
     //var a = 1
     //var mfgData: Data!
     
@@ -128,10 +148,13 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     @objc func scan(longScan: Bool = false) {
-        if centralManager.state == .poweredOn && !centralManager.isScanning {
-            centralManager.scanForPeripherals(withServices: nil, options: nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + (longScan ? 15.0 : 5.0)) {
-                self.stopScan()
+        if centralManager.state == .poweredOn {
+            refreshKnownEdifierDevices()
+            if !centralManager.isScanning {
+                centralManager.scanForPeripherals(withServices: nil, options: nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + (longScan ? 15.0 : 5.0)) {
+                    self.stopScan()
+                }
             }
         }
     }
@@ -142,12 +165,25 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         peripheral.delegate = self
-        peripheral.discoverServices([CBUUID(string: "180F"), CBUUID(string: "180A")])
+        if edifierMetaByPeripheral[peripheral.identifier] != nil {
+            peripheral.discoverServices([edifierServiceUUID])
+        } else {
+            peripheral.discoverServices([CBUUID(string: "180F"), CBUUID(string: "180A")])
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        if edifierMetaByPeripheral[peripheral.identifier] != nil {
+            edifierWriteChars.removeValue(forKey: peripheral.identifier)
+        }
     }
     
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String : Any], rssi RSSI: NSNumber) {
         var get = false
         let now = Double(Date().timeIntervalSince1970)
+        if readBTDevice && handleEdifierDiscovery(peripheral: peripheral, advertisementData: advertisementData, now: now) {
+            return
+        }
         if let deviceName = peripheral.name{
             if AirBatteryModel.checkIfBlocked(name: deviceName) { return }
             if let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data, data.count > 0 {
@@ -191,7 +227,9 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             return
         }
         for service in services {
-            if service.uuid == CBUUID(string: "180F") {
+            if service.uuid == edifierServiceUUID {
+                peripheral.discoverCharacteristics([edifierNotifyUUID, edifierWriteUUID], for: service)
+            } else if service.uuid == CBUUID(string: "180F") {
                 peripheral.discoverCharacteristics([CBUUID(string: "2A19")], for: service)
             } else if service.uuid == CBUUID(string: "180A") {
                 peripheral.discoverCharacteristics([CBUUID(string: "2A24"), CBUUID(string: "2A29")], for: service)
@@ -205,6 +243,22 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         //if blockedItems.contains(name) && !whitelistMode { return }
         //if !blockedItems.contains(name) && whitelistMode { return }
         guard let characteristics = service.characteristics else { return }
+        if service.uuid == edifierServiceUUID {
+            for characteristic in characteristics {
+                if characteristic.uuid == edifierNotifyUUID {
+                    peripheral.setNotifyValue(true, for: characteristic)
+                } else if characteristic.uuid == edifierWriteUUID {
+                    edifierWriteChars[peripheral.identifier] = characteristic
+                }
+            }
+            if let writeChar = edifierWriteChars[peripheral.identifier] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak peripheral] in
+                    guard let self = self, let peripheral = peripheral, peripheral.state == .connected else { return }
+                    self.sendEdifierTwsQuery(peripheral: peripheral, characteristic: writeChar)
+                }
+            }
+            return
+        }
         if service.uuid == CBUUID(string: "180F") || service.uuid == CBUUID(string: "180A") {
             for characteristic in characteristics {
                 if characteristic.uuid == CBUUID(string: "2A19") || characteristic.uuid == CBUUID(string: "2A24") || characteristic.uuid == CBUUID(string: "2A29") {
@@ -238,6 +292,12 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         //let blockedItems = (ud.object(forKey: "blockedDevices") as? [String]) ?? [String]()
         //if blockedItems.contains(name) && !whitelistMode { return }
         //if !blockedItems.contains(name) && whitelistMode { return }
+        if characteristic.uuid == edifierNotifyUUID {
+            if let data = characteristic.value {
+                handleEdifierNotification(peripheral: peripheral, data: data)
+            }
+            return
+        }
         
         if characteristic.uuid == CBUUID(string: "2A19"){
             if let data = characteristic.value, !data.isEmpty, let deviceName = peripheral.name {
@@ -381,6 +441,147 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             //print("Type: \(messageType), C:\(caseLevel), L:\(leftLevel), R:\(rightLevel), Flip:\(messageType == "open" ? "\(flip)" : "none")")
             //print("Raw Data: \(data.hexEncodedString())")
         }
+    }
+    
+    private func findPairedEdifierDevice(mac: String) -> (name: String, connected: Bool)? {
+        guard let devices = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] else { return nil }
+        for dev in devices {
+            let addr = (dev.addressString ?? "").replacingOccurrences(of: "-", with: ":").uppercased()
+            if addr == mac {
+                let name = (dev.name?.isEmpty == false) ? dev.name! : "Edifier TWS"
+                return (name, dev.isConnected())
+            }
+        }
+        return nil
+    }
+
+    private func handleEdifierDiscovery(peripheral: CBPeripheral, advertisementData: [String: Any], now: Double) -> Bool {
+        let advServices = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
+        let mfgData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
+        let isEdifierMfg = (mfgData?.count ?? 0) >= 8 && mfgData![0] == 0xE0 && mfgData![1] == 0x07
+        guard isEdifierMfg || advServices.contains(edifierAdvServiceUUID) else { return false }
+
+        guard let data = mfgData, data.count >= 8, data[0] == 0xE0, data[1] == 0x07 else { return true }
+        let mac = data[2..<8].map { String(format: "%02X", $0) }.joined(separator: ":")
+        guard let paired = findPairedEdifierDevice(mac: mac), paired.connected else { return true }
+        if AirBatteryModel.checkIfBlocked(name: paired.name) { return true }
+
+        edifierMetaByPeripheral[peripheral.identifier] = EdifierMeta(mac: mac, name: paired.name)
+        if edifierKnownUUIDs[mac] != peripheral.identifier.uuidString {
+            edifierKnownUUIDs[mac] = peripheral.identifier.uuidString
+            ud.set(edifierKnownUUIDs, forKey: edifierUUIDCacheKey)
+        }
+        let last = edifierLastQuery[peripheral.identifier] ?? 0
+        if now - last < Double(50 * updateInterval) && AirBatteryModel.isManagedTWS(paired.name) {
+            return true
+        }
+
+        if !self.peripherals.contains(where: { $0?.identifier == peripheral.identifier }) {
+            self.peripherals.append(peripheral)
+        }
+        if peripheral.state == .connected, let writeChar = edifierWriteChars[peripheral.identifier] {
+            sendEdifierTwsQuery(peripheral: peripheral, characteristic: writeChar)
+        } else if peripheral.state == .disconnected {
+            self.centralManager.connect(peripheral, options: nil)
+        }
+        return true
+    }
+
+    private func refreshKnownEdifierDevices() {
+        guard readBTDevice else { return }
+        for (mac, uuidStr) in edifierKnownUUIDs {
+            if let uuid = UUID(uuidString: uuidStr), edifierMetaByPeripheral[uuid] == nil,
+               let paired = findPairedEdifierDevice(mac: mac), paired.connected {
+                edifierMetaByPeripheral[uuid] = EdifierMeta(mac: mac, name: paired.name)
+            }
+        }
+        let now = Date().timeIntervalSince1970
+        for (id, meta) in edifierMetaByPeripheral {
+            guard let paired = findPairedEdifierDevice(mac: meta.mac), paired.connected else { continue }
+            if AirBatteryModel.checkIfBlocked(name: paired.name) { continue }
+            let last = edifierLastQuery[id] ?? 0
+            if now - last < Double(50 * updateInterval) { continue }
+
+            guard let peripheral = centralManager.retrievePeripherals(withIdentifiers: [id]).first else { continue }
+            if !self.peripherals.contains(where: { $0?.identifier == id }) {
+                self.peripherals.append(peripheral)
+            }
+            if peripheral.state == .connected, let writeChar = edifierWriteChars[id] {
+                sendEdifierTwsQuery(peripheral: peripheral, characteristic: writeChar)
+            } else if peripheral.state == .disconnected {
+                centralManager.connect(peripheral, options: nil)
+            }
+        }
+    }
+
+    private func sendEdifierTwsQuery(peripheral: CBPeripheral, characteristic: CBCharacteristic) {
+        edifierLastQuery[peripheral.identifier] = Date().timeIntervalSince1970
+        let writeType: CBCharacteristicWriteType = characteristic.properties.contains(.write) ? .withResponse : .withoutResponse
+        peripheral.writeValue(edifierQueryTwsState, for: characteristic, type: writeType)
+    }
+
+    private func handleEdifierNotification(peripheral: CBPeripheral, data: Data) {
+        guard let meta = edifierMetaByPeripheral[peripheral.identifier] else { return }
+        guard data.count >= 6 else { return }
+        guard data[0] == 0xBB || data[0] == 0xCC, data[1] == 0xEC, data[2] == 0xF2 else { return }
+        let payloadLen = (Int(data[3]) << 8) | Int(data[4])
+        guard payloadLen >= 5, data.count >= 5 + payloadLen + 1 else { return }
+
+        var checksum = 0
+        for i in 0..<(5 + payloadLen) {
+            checksum = (checksum + Int(data[i])) & 0xFF
+        }
+        guard checksum == Int(data[5 + payloadLen]) else { return }
+
+        let rawPayload = Array(data[5..<(5 + payloadLen)])
+        let xorPayload = rawPayload.map { $0 ^ 0xA5 }
+        let plain: [UInt8]
+        if xorPayload[0] <= 0x03 && xorPayload[1] <= 100 && xorPayload[2] <= 100 {
+            plain = xorPayload
+        } else if rawPayload[0] <= 0x03 && rawPayload[1] <= 100 && rawPayload[2] <= 100 {
+            plain = rawPayload
+        } else {
+            return
+        }
+
+        let leftLevel = (1...100).contains(plain[1]) ? Int(plain[1]) : 255
+        let rightLevel = (1...100).contains(plain[2]) ? Int(plain[2]) : 255
+        let caseRaw = Int(plain[3])
+        let caseOffline = plain[4] == 0x03
+        if !caseOffline && (1...100).contains(caseRaw) {
+            edifierCachedCaseLevels[meta.name] = caseRaw
+            ud.set(edifierCachedCaseLevels, forKey: edifierCaseCacheKey)
+        }
+        let caseLevel = (!caseOffline && (1...100).contains(caseRaw)) ? caseRaw : (edifierCachedCaseLevels[meta.name] ?? 255)
+        guard leftLevel != 255 || rightLevel != 255 || caseLevel != 255 else { return }
+
+        let now = Date().timeIntervalSince1970
+        let displayName = meta.name
+        let caseDisplayName = displayName + " (Case)".local
+        let model = "Edifier TWS"
+        let podParent = caseLevel != 255 ? caseDisplayName : ""
+
+        AirBatteryModel.registerManagedTWS(displayName)
+        if caseLevel != 255 {
+            AirBatteryModel.updateDevice(Device(deviceID: meta.mac + "_Case", deviceType: "ap_case", deviceName: caseDisplayName, deviceModel: model, batteryLevel: caseLevel, isCharging: 0, lastUpdate: now))
+        }
+
+        if leftLevel != 255 && rightLevel != 255 && abs(leftLevel - rightLevel) < twsMerge {
+            AirBatteryModel.hideDevice(displayName + " 🄻")
+            AirBatteryModel.hideDevice(displayName + " 🅁")
+            AirBatteryModel.updateDevice(Device(deviceID: meta.mac + "_All", deviceType: "ap_pod_all", deviceName: displayName + " 🄻🅁", deviceModel: model, batteryLevel: min(leftLevel, rightLevel), isCharging: 0, isHidden: false, parentName: podParent, lastUpdate: now))
+        } else {
+            AirBatteryModel.hideDevice(displayName + " 🄻🅁")
+            if leftLevel != 255 {
+                AirBatteryModel.updateDevice(Device(deviceID: meta.mac + "_Left", deviceType: "ap_pod_left", deviceName: displayName + " 🄻", deviceModel: model, batteryLevel: leftLevel, isCharging: 0, isHidden: false, parentName: podParent, lastUpdate: now))
+            }
+            if rightLevel != 255 {
+                AirBatteryModel.updateDevice(Device(deviceID: meta.mac + "_Right", deviceType: "ap_pod_right", deviceName: displayName + " 🅁", deviceModel: model, batteryLevel: rightLevel, isCharging: 0, isHidden: false, parentName: podParent, lastUpdate: now))
+            }
+        }
+
+        AirBatteryModel.writeData()
+        WidgetCenter.shared.reloadAllTimelines()
     }
     
     func getPaired() -> [String]{
