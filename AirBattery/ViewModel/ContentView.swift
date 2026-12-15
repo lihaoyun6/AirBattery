@@ -351,6 +351,7 @@ struct popover: View {
                     
                     Button(action: {
                         dockWindow.orderOut(nil)
+                        menuPopover.performClose(nil)
                         statusBarItem.menu?.cancelTracking()
                         openAboutPanel()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2){
@@ -368,6 +369,7 @@ struct popover: View {
                     .onHover{ hovering in overInfoButton = hovering }
                     Button(action: {
                         dockWindow.orderOut(nil)
+                        menuPopover.performClose(nil)
                         statusBarItem.menu?.cancelTracking()
                         openSettingPanel()
                     }, label: {
@@ -979,6 +981,46 @@ struct nearcastView: View {
 
 }
 
+final class SettingsWindowManager: NSObject, NSWindowDelegate {
+    static let shared = SettingsWindowManager()
+    private var window: NSWindow?
+
+    func show() {
+        DispatchQueue.main.async {
+            if let existing = self.window {
+                NSApp.activate(ignoringOtherApps: true)
+                existing.makeKeyAndOrderFront(nil)
+                existing.orderFrontRegardless()
+                return
+            }
+
+            let hostingController = NSHostingController(rootView: SettingsView())
+            let window = NSWindow(contentViewController: hostingController)
+            window.title = "AirBattery Settings".local
+            window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+            window.titlebarSeparatorStyle = .none
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.setContentSize(NSSize(width: 600, height: 440))
+            window.center()
+
+            self.window = window
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.orderFrontRegardless()
+
+            DispatchQueue.main.async {
+                if let nsSplitView = findNSSplitVIew(view: window.contentView),
+                   let controller = nsSplitView.delegate as? NSSplitViewController {
+                    controller.splitViewItems.first?.canCollapse = false
+                    controller.splitViewItems.first?.minimumThickness = 175
+                    controller.splitViewItems.first?.maximumThickness = 175
+                }
+            }
+        }
+    }
+}
+
 func openAboutPanel() {
     NSApp.activate(ignoringOtherApps: true)
     NSApp.orderFrontStandardAboutPanel(nil)
@@ -986,14 +1028,8 @@ func openAboutPanel() {
 
 func openSettingPanel() {
     dockWindow.orderOut(nil)
-    NSApp.activate(ignoringOtherApps: true)
-    if #available(macOS 14, *) {
-        NSApp.mainMenu?.items.first?.submenu?.item(at: 2)?.performAction()
-    }else if #available(macOS 13, *) {
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-    } else {
-        NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-    }
+    menuPopover.performClose(nil)
+    SettingsWindowManager.shared.show()
 }
 
 func findNSSplitVIew(view: NSView?) -> NSSplitView? {

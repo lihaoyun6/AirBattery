@@ -141,8 +141,14 @@ struct NearbilityView: View {
         SForm {
             SGroupBox(label: "Scanner") {
                 SToggle("Discover iOS devices via Network", isOn: $readIDevice, tips: "Scan your iPhone / iPad / Apple Watch / VisionPro and other iDevices in your local network.")
+                    .onChange(of: readIDevice) { newValue in
+                        if newValue { IDeviceBattery.shared.scanDevices() }
+                    }
                 Divider().opacity(0.5)
                 SToggle("Discover iOS devices via Bluetooth", isOn: $ideviceOverBLE, tips: "Scan your iPhone and iPad (Cellular) via Bluetooth.")
+                    .onChange(of: ideviceOverBLE) { newValue in
+                        if newValue { bleBattery.scan(longScan: true) }
+                    }
                 Divider().opacity(0.5)
                 SToggle("Discover BT and BLE devices", isOn: $readBTDevice, tips: "Get the battery usage of some Bluetooth peripherals like mouse, keyboard, headphone or etc.\n\nIf some of your device is not shown, try enabling \"Discover more BT devices\" or \"Discover more BLE devices\"")
                 Divider().opacity(0.5)
