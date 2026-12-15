@@ -98,6 +98,7 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     var otherAppleDevices: [String] = []
     var bleDevicesLevel: [String:UInt8] = [:]
     var bleDevicesVendor: [String:String] = [:]
+    var bleDevicesModel: [String:String] = [:]
     var scanTimer: Timer?
     //var a = 1
     //var mfgData: Data!
@@ -141,7 +142,7 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         peripheral.delegate = self
-        peripheral.discoverServices(nil)
+        peripheral.discoverServices([CBUUID(string: "180F"), CBUUID(string: "180A")])
     }
     
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String : Any], rssi RSSI: NSNumber) {
@@ -171,7 +172,9 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             }
         }
         if get {
-            self.peripherals.append(peripheral)
+            if !self.peripherals.contains(where: { $0?.identifier == peripheral.identifier }) {
+                self.peripherals.append(peripheral)
+            }
             self.centralManager.connect(peripheral, options: nil)
         }
     }
@@ -181,9 +184,18 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         //let blockedItems = (ud.object(forKey: "blockedDevices") as? [String]) ?? [String]()
         //if blockedItems.contains(name) && !whitelistMode { return }
         //if !blockedItems.contains(name) && whitelistMode { return }
-        guard let services = peripheral.services else { return }
+        guard let services = peripheral.services, !services.isEmpty else {
+            if let index = self.peripherals.firstIndex(where: { $0?.identifier == peripheral.identifier }) {
+                self.peripherals.remove(at: index)
+            }
+            return
+        }
         for service in services {
-            peripheral.discoverCharacteristics(nil, for: service)
+            if service.uuid == CBUUID(string: "180F") {
+                peripheral.discoverCharacteristics([CBUUID(string: "2A19")], for: service)
+            } else if service.uuid == CBUUID(string: "180A") {
+                peripheral.discoverCharacteristics([CBUUID(string: "2A24"), CBUUID(string: "2A29")], for: service)
+            }
         }
     }
     
@@ -193,17 +205,31 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         //if blockedItems.contains(name) && !whitelistMode { return }
         //if !blockedItems.contains(name) && whitelistMode { return }
         guard let characteristics = service.characteristics else { return }
-        var clear = true
         if service.uuid == CBUUID(string: "180F") || service.uuid == CBUUID(string: "180A") {
             for characteristic in characteristics {
                 if characteristic.uuid == CBUUID(string: "2A19") || characteristic.uuid == CBUUID(string: "2A24") || characteristic.uuid == CBUUID(string: "2A29") {
-                    clear = false
                     peripheral.readValue(for: characteristic)
                 }
             }
         }
-        if clear { if let index = self.peripherals.firstIndex(of: peripheral) { self.peripherals.remove(at: index) } }
-        
+    }
+
+    private func applyDeviceModelIfReady(deviceName: String) {
+        guard let model = bleDevicesModel[deviceName], let vendor = bleDevicesVendor[deviceName] else { return }
+        if vendor == "Apple Inc." && model.contains("Watch") {
+            if !otherAppleDevices.contains(deviceName) { otherAppleDevices.append(deviceName) }
+            return
+        }
+        if var device = AirBatteryModel.getByName(deviceName), device.deviceModel != model {
+            if vendor == "Apple Inc." {
+                device.deviceType = model.replacingOccurrences(of: ",", with: "").replacingOccurrences(of: "\\d", with: "", options: .regularExpression, range: nil)
+                device.deviceModel = model
+            } else {
+                device.deviceType = getType(deviceName)
+            }
+            device.lastUpdate = Date().timeIntervalSince1970
+            AirBatteryModel.updateDevice(device)
+        }
     }
     
     //电量信息
@@ -214,7 +240,7 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         //if !blockedItems.contains(name) && whitelistMode { return }
         
         if characteristic.uuid == CBUUID(string: "2A19"){
-            if let data = characteristic.value, let deviceName = peripheral.name {
+            if let data = characteristic.value, !data.isEmpty, let deviceName = peripheral.name {
                 let now = Date().timeIntervalSince1970
                 let level = Int(data[0])
                 if level > 100 { return }
@@ -235,23 +261,15 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                     let device = Device(deviceID: peripheral.identifier.uuidString, deviceType: getType(deviceName), deviceName: deviceName, batteryLevel: level, isCharging: charging, lastUpdate: now)
                     AirBatteryModel.updateDevice(device)
                 }
+                applyDeviceModelIfReady(deviceName: deviceName)
             }
         }
         
         //设备型号
         if characteristic.uuid == CBUUID(string: "2A24") {
-            if let data = characteristic.value, let model = data.ascii(), let deviceName = peripheral.name, let vendor = bleDevicesVendor[deviceName] {
-                if vendor == "Apple Inc." && model.contains("Watch") { otherAppleDevices.append(deviceName); return }
-                if var device = AirBatteryModel.getByName(deviceName), device.deviceModel != model{
-                    if vendor == "Apple Inc." {
-                        device.deviceType = model.replacingOccurrences(of: ",", with: "").replacingOccurrences(of: "\\d", with: "", options: .regularExpression, range: nil)
-                        device.deviceModel = model
-                    } else {
-                        device.deviceType = getType(deviceName)
-                    }
-                    device.lastUpdate = Date().timeIntervalSince1970
-                    AirBatteryModel.updateDevice(device)
-                }
+            if let data = characteristic.value, let model = data.ascii(), let deviceName = peripheral.name {
+                bleDevicesModel[deviceName] = model
+                applyDeviceModelIfReady(deviceName: deviceName)
             }
         }
         
@@ -259,7 +277,10 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         if characteristic.uuid == CBUUID(string: "2A29") {
             if let deviceName = peripheral.name {
                 //Apple = Apple Inc.
-                if let data = characteristic.value, let vendor = data.ascii() { bleDevicesVendor[deviceName] = vendor }
+                if let data = characteristic.value, let vendor = data.ascii() {
+                    bleDevicesVendor[deviceName] = vendor
+                    applyDeviceModelIfReady(deviceName: deviceName)
+                }
             }
         }
         //self.centralManager.cancelPeripheralConnection(peripheral)
