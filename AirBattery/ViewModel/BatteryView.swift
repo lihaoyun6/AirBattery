@@ -157,8 +157,6 @@ struct mainBatteryView: View {
                 if intBattOnStatusBar {
                     if test_debug {
                         InternalBattery.status = iBattery(hasBattery: test_hasib, isCharging: !test_full, isCharged: false, acPowered: test_ac, timeLeft: "", batteryLevel: test_iblevel)
-                    } else {
-                        InternalBattery.status = getPowerState()
                     }
                     item = InternalBattery.status
                     if batteryPercent != "outside" {
