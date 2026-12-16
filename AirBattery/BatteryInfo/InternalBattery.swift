@@ -83,7 +83,8 @@ class InternalBattery {
 }
 
 class InternalFinder {
-    private var serviceInternal: io_connect_t = 0 // io_object_t
+    // 这是 AppleSmartBattery 的服务对象，只用于读取注册表属性，不是 IOServiceOpen 得到的连接
+    private var serviceInternal: io_service_t = 0
     private var internalChecked: Bool = false
     private var hasInternalBattery: Bool = false
 
@@ -112,7 +113,7 @@ class InternalFinder {
     }
 
     fileprivate func close() {
-        IOServiceClose(self.serviceInternal)
+        // 服务对象不能调用 IOServiceClose，内核每次都会记录一条 EXC_GUARD 错误日志
         IOObjectRelease(self.serviceInternal)
 
         self.serviceInternal = 0
