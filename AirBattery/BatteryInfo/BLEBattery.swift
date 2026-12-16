@@ -98,6 +98,10 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     var otherAppleDevices: [String] = []
     var bleDevicesLevel: [String:UInt8] = [:]
     var bleDevicesVendor: [String:String] = [:]
+    // 本次运行内已确认没有电量特征的设备，不再重复连接，否则会一直占用蓝牙连接并阻止 Mac 进入睡眠
+    var noBatteryPeripherals: Set<UUID> = []
+    // 各设备还有多少个电量相关服务未完成特征发现，以及是否已找到电量特征
+    var pendingBatteryServices: [UUID: (remaining: Int, hasBattery: Bool)] = [:]
     var scanTimer: Timer?
     //var a = 1
     //var mfgData: Data!
@@ -152,7 +156,7 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             if let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data, data.count > 0 {
                 if data[0] != 76 {
                     //获取非Apple的普通BLE设备数据
-                    if readBLEDevice {
+                    if readBLEDevice && !noBatteryPeripherals.contains(peripheral.identifier) {
                         if let device = AirBatteryModel.getByName(deviceName) {
                             if now - device.lastUpdate > Double(60 * updateInterval) { get = true } } else { get = true }
                     }
@@ -171,7 +175,7 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             }
         }
         if get {
-            self.peripherals.append(peripheral)
+            if !self.peripherals.contains(peripheral) { self.peripherals.append(peripheral) }
             self.centralManager.connect(peripheral, options: nil)
         }
     }
@@ -182,7 +186,15 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         //if blockedItems.contains(name) && !whitelistMode { return }
         //if !blockedItems.contains(name) && whitelistMode { return }
         guard let services = peripheral.services else { return }
-        for service in services {
+        // 电量、型号、厂商信息都只在 180F / 180A 服务里，其它服务不需要发现特征
+        let batteryServices = services.filter { $0.uuid == CBUUID(string: "180F") || $0.uuid == CBUUID(string: "180A") }
+        if batteryServices.isEmpty {
+            // 发现服务出错时拿到的可能是不完整的列表，这种情况不记入名单
+            if error == nil { finishReading(peripheral: peripheral, hasBattery: false) }
+            return
+        }
+        pendingBatteryServices[peripheral.identifier] = (batteryServices.count, false)
+        for service in batteryServices {
             peripheral.discoverCharacteristics(nil, for: service)
         }
     }
@@ -193,17 +205,39 @@ class BLEBattery: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         //if blockedItems.contains(name) && !whitelistMode { return }
         //if !blockedItems.contains(name) && whitelistMode { return }
         guard let characteristics = service.characteristics else { return }
-        var clear = true
+        var hasBatteryCharacteristic = false
         if service.uuid == CBUUID(string: "180F") || service.uuid == CBUUID(string: "180A") {
             for characteristic in characteristics {
                 if characteristic.uuid == CBUUID(string: "2A19") || characteristic.uuid == CBUUID(string: "2A24") || characteristic.uuid == CBUUID(string: "2A29") {
-                    clear = false
+                    hasBatteryCharacteristic = true
                     peripheral.readValue(for: characteristic)
                 }
             }
         }
-        if clear { if let index = self.peripherals.firstIndex(of: peripheral) { self.peripherals.remove(at: index) } }
-        
+        // 等该设备所有电量相关服务都处理完再断开，避免其它服务的回调提前中断尚未完成的读取
+        let id = peripheral.identifier
+        guard var state = pendingBatteryServices[id] else { return }
+        state.remaining -= 1
+        state.hasBattery = state.hasBattery || hasBatteryCharacteristic
+        pendingBatteryServices[id] = state
+        if state.remaining <= 0 {
+            pendingBatteryServices[id] = nil
+            finishReading(peripheral: peripheral, hasBattery: state.hasBattery)
+        }
+    }
+    
+    // 读取结束后断开连接，避免长期占用蓝牙连接；没有电量特征的设备同时记入名单，本次运行内不再重连
+    func finishReading(peripheral: CBPeripheral, hasBattery: Bool) {
+        if let index = peripherals.firstIndex(of: peripheral) { peripherals.remove(at: index) }
+        if !hasBattery {
+            noBatteryPeripherals.insert(peripheral.identifier)
+            centralManager.cancelPeripheralConnection(peripheral)
+            return
+        }
+        // readValue 的结果通过代理异步返回，稍等片刻再断开，避免丢掉本次读取到的电量
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            self.centralManager.cancelPeripheralConnection(peripheral)
+        }
     }
     
     //电量信息
